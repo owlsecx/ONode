@@ -19,8 +19,7 @@ DNS · port scan · WHOIS · ping · traceroute · SSL/TLS · GeoIP · HTTP head
 
 ---
 
-> ⚠️ **AUTHORISED USE ONLY.** Scan and probe only hosts and networks you own or
-> are permitted to assess.
+> ⚠️ **AUTHORISED USE ONLY** — Scan and probe only hosts and networks you own or are permitted to assess. Unauthorised use is illegal.
 
 ## 📌 Overview
 
@@ -51,6 +50,12 @@ with JSON so it drops straight into scripts and reports.
 - **SSL/TLS** inspection, **GeoIP**, **HTTP headers**
 - **Routes / ARP** listing
 - Interactive menu TUI and a non-interactive CLI with **JSON output**
+
+## ⚙️ Requirements
+
+- **Linux**
+- Prebuilt binary: nothing else needed
+- From source: Python 3.8+, standard library only
 
 ## 📥 Install
 
