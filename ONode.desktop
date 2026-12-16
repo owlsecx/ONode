@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ONode
+GenericName=Owl Network Diagnostic Suite
+Comment=Network recon & diagnostics — DNS/dig, port scan, WHOIS, ping, traceroute, SSL/TLS, GeoIP, HTTP headers, CIDR, routes/ARP, latency
+Exec=x-terminal-emulator -e bash -c "ONode; echo; read -n1 -r -p 'Press any key to close...'"
+Icon=/usr/share/icons/Owl.png
+Terminal=false
+Categories=ORecon;
+Keywords=ONode;owlsec;network;dns;portscan;whois;ssl;traceroute;recon;
+StartupNotify=true

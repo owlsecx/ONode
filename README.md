@@ -1,91 +1,87 @@
-# 🦉 ONode
+<h1 align="center">🦉 ONode</h1>
+
+<p align="center"><b>Owl Network Diagnostic Suite</b><br/>
+DNS · port scan · WHOIS · ping · traceroute · SSL/TLS · GeoIP · HTTP headers · CIDR · routes · latency</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-Linux-0a0c10?style=flat-square"/>
-  <img src="https://img.shields.io/badge/Category-OReconnaissance-blue?style=flat-square"/>
-  <img src="https://img.shields.io/badge/License-Source_by_2027-red?style=flat-square"/>
-  <img src="https://img.shields.io/badge/Part%20of-OwlSec%20Toolkit-7b5ea7?style=flat-square"/>
-  <img src="https://img.shields.io/badge/Version-1.1-cyan?style=flat-square"/>
+  <img src="https://img.shields.io/badge/Platform-Linux-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Category-ORecon-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/License-GPL--3.0-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Python-3.8%2B-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/OwlSec-Toolkit-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Version-1.0-0a0a0a?style=flat-square&labelColor=b30000"/>
 </p>
 
-> **ONode** — Owl Network Diagnostic Suite
+<p align="center">
+  <a href="https://github.com/owlsecx/ONode/releases/tag/v1.0"><b>⬇️ Download v1.0</b></a> ·
+  <a href="https://owlsec.org"><b>owlsec.org</b></a>
+</p>
 
 ---
 
-> ⚠️ **AUTHORISED USE ONLY** — Use only on systems you own or have explicit written permission to test. Unauthorised use is illegal.
-
----
+> ⚠️ **AUTHORISED USE ONLY.** Scan and probe only hosts and networks you own or
+> are permitted to assess.
 
 ## 📌 Overview
 
-ONode is a network diagnostic suite (ORecon) for DNS resolution, TCP port scanning, SSL/TLS certificate info, ping, reverse DNS, local network/route/ARP views, CIDR calculation, IP classification, and TCP latency probes. Results can be written as JSON; colour output is optional.
+> 🔓 Fully open source (GNU GPL-3.0) · pure Python standard library · no runtime dependencies.
 
----
+ONode is a one-stop **network reconnaissance and diagnostics** toolkit. It does
+DNS lookups and dig-style record queries, finds your local and public IP, runs a
+threaded TCP **port scan** with a top-ports table, performs **WHOIS**, **ping**,
+**traceroute**, **SSL/TLS** inspection, **GeoIP**, **HTTP header** capture, a
+**CIDR** calculator, routes / ARP listing, TCP **latency** measurement and IP
+**classification**. Runs as an interactive menu or a non-interactive CLI with
+JSON output, on Linux (also Windows/macOS).
+
+## 💭 Why I built this
+
+Network triage means a dozen different commands — `dig`, `nmap`, `whois`,
+`traceroute`, `openssl s_client`, an IP calculator, a GeoIP lookup — each with
+its own syntax and output. I wanted one tool that covers the whole first pass
+from a single menu, gives clean colourised output, and can also run headless
+with JSON so it drops straight into scripts and reports.
 
 ## ✨ Features
 
-- DNS resolution (A/AAAA plus dig-style records) and reverse DNS / PTR lookup
-- TCP port scan with configurable port list; SSL/TLS certificate inspection
-- ICMP ping and TCP connect latency probe with configurable port
-- Local network info, routes, and ARP/neighbour tables
-- Offline CIDR/subnet calculator and IP classification
-- Optional JSON result file via `--json-out`; `--no-color` for plain output
+- **DNS** lookups + dig-style records; reverse DNS
+- **Local & public IP**, IP **classification**, **CIDR** calculator
+- **Port scan** (threaded) with a top-ports table
+- **WHOIS**, **ping**, **traceroute**, TCP **latency**
+- **SSL/TLS** inspection, **GeoIP**, **HTTP headers**
+- **Routes / ARP** listing
+- Interactive menu TUI and a non-interactive CLI with **JSON output**
 
----
+## 📥 Install
 
-## ⚙️ Requirements
-
-- **Linux**
-- **No Python installation needed** — runs as a standalone executable
-
----
+```bash
+git clone https://github.com/owlsecx/ONode.git
+cd ONode
+pip install .          # installs the `ONode` command
+# or: python3 -m onode
+```
 
 ## 🚀 Usage
 
 ```bash
-./ONode --dns example.com
-./ONode --scan 192.168.1.10 --ports 22,80,443
-./ONode --ssl example.com --json-out result.json
-./ONode --help
+ONode                                  # interactive menu
+ONode --dns example.com                 # DNS lookup
+ONode --scan 192.168.1.10 --ports 1-1024
+ONode --ssl example.com                 # SSL/TLS inspection
+ONode --cidr 192.168.1.0/24             # CIDR calculator
+ONode --classify 8.8.8.8 --json-out out.json
 ```
 
----
+## 🗂️ Project layout
+
+A Python package (`onode/`): `colour_design_system`, `banner`, `help_screen`,
+`ui_helpers`, `config`, `top_ports`, `core_functions`, `output_save`,
+`interactive_modules`, `main_menu`, `cli_mode` and `entry_point`.
 
 ## 📦 Part of OwlSec Toolkit
 
-This tool is part of the **OwlSec** suite — a collection of 275+ security and privacy tools.
-
-🔗 [owlsec.org](https://owlsec.org)
-
----
+275+ original security and privacy tools — [owlsec.org](https://owlsec.org).
 
 ## ©️ License
 
-© 2026 Owlsec LLC. All rights reserved — source will be published by 1 January 2027.
-
-*Tools are distributed as pre-built executables until their source is published, by 1 January 2027 at the latest.*
-
----
-
-## 🔍 Verification & Transparency
-
-This tool is a pre-built executable until its source is published. These files let you see exactly what is inside it,
-without the source:
-
-- [`SBOM.cdx.json`](SBOM.cdx.json) — CycloneDX inventory: SHA-256 of this
-  binary, bundled CPython version, and every bundled library with its exact
-  version and license. Feed it to Grype, Trivy or Dependency-Track to audit
-  our dependencies for CVEs yourself.
-- [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md) — the full license text
-  of every third-party component, extracted from this binary.
-
-**No telemetry, no analytics, no licence check-in.** This tool does not phone
-home. Verify that claim yourself:
-
-```bash
-sudo strace -f -e trace=network ./ONode --help   # watch every network call
-firejail --net=none ./ONode --help               # deny the network entirely
-```
-
-Release signing, GPL compliance and vulnerability reporting:
-[**TRUST.md**](https://github.com/owlsecx/owl-os/blob/main/TRUST.md)
+© 2026 Khaled.s.Haddad / Owlsec LLC — [GNU GPL-3.0](LICENSE).
