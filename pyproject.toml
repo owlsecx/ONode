@@ -8,7 +8,7 @@ version = "1.0"
 description = "Owl Network Diagnostic Suite — a network reconnaissance / diagnostics toolkit: DNS lookups and dig-style records, local & public IP, TCP port scan with a top-ports table, WHOIS, ping, traceroute, SSL/TLS inspection, GeoIP, HTTP headers, CIDR calculator, routes/ARP, TCP latency and IP classification; interactive menu plus a non-interactive CLI with JSON output"
 readme = "README.md"
 requires-python = ">=3.8"
-license = { text = "GPL-3.0" }
+license = { text = "GPL-3.0-only" }
 authors = [{ name = "khaled.s.haddad" }]
 keywords = ["network", "dns", "portscan", "whois", "ssl", "traceroute", "recon", "owlsec"]
 classifiers = [
