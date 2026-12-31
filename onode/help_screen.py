@@ -5,6 +5,7 @@ import re
 import textwrap
 
 from .colour_design_system import C, color
+from .identity import VERSION
 
 # ═══════════════════════════════════════════════════════════════
 # HELP
@@ -63,7 +64,7 @@ def show_help() -> None:
     print(box_top())
     center_row(color("  ╔══════════════════════════════════════════╗  ", C.CYAN))
     center_row(color("  ║   ONode — Owl Network Diagnostic Suite   ║  ", C.BOLD + C.WHITE))
-    center_row(color("  ║        Help & Reference  ·  v1.0         ║  ", C.DIM + C.WHITE))
+    center_row(color(f"  ║{'Help & Reference  ·  v' + VERSION:^42}║  ", C.DIM + C.WHITE))
     center_row(color("  ╚══════════════════════════════════════════╝  ", C.CYAN))
     blank_row()
 
@@ -96,6 +97,10 @@ def show_help() -> None:
         ("[8]", "Whois",             "Domain registration & nameservers",      C.WHITE),
         ("[9]", "HTTP Headers",      "Server headers, redirects, status code", C.CYAN),
         ("[T]", "Traceroute",        "Hop-by-hop path to destination",         C.MAGENTA),
+        ("[C]", "CIDR Calc",         "Offline subnet calculator",              C.GREEN),
+        ("[R]", "Routes / ARP",      "Local routing table & neighbours",       C.CYAN),
+        ("[L]", "TCP Latency",       "Connect-time probe",                     C.YELLOW),
+        ("[I]", "IP Classify",       "RFC1918, CGNAT and special-use ranges",  C.ORANGE),
         ("[S]", "Settings",          "Timeout, threads, output directory",     C.DIM + C.WHITE),
     ]
     for num, name, desc, clr in modes:
@@ -107,7 +112,7 @@ def show_help() -> None:
     section_row("PORT SCANNER — DETAILS")
     blank_row()
     note_row("Top-N mode     — scans the most common service ports")
-    note_row("Custom range   — define start:end  (e.g. 1-65535)")
+    note_row("Custom ports   — ranges and lists  (e.g. 22,80,8000-8100)")
     note_row("Single port    — verify one specific port quickly")
     note_row("Banner grab    — attempts to read the service greeting")
     note_row("Thread control — adjustable concurrency (default 50)")
@@ -122,7 +127,8 @@ def show_help() -> None:
     item_row("[1]", "JSON",        "Full structured report  (onode_<ts>.json)",  C.GREEN)
     item_row("[2]", "Plain text",  "Human-readable summary  (onode_<ts>.txt)",   C.CYAN)
     item_row("[3]", "CSV",         "Tabular data            (onode_<ts>.csv)",   C.YELLOW)
-    item_row("[4]", "All formats", "Saves JSON + TXT + CSV at once",             C.MAGENTA)
+    item_row("[4]", "All formats", "Saves JSON + TXT + CSV + HTML at once",      C.MAGENTA)
+    item_row("[5]", "HTML",        "One self-contained page (onode_<ts>.html)",  C.BLUE)
     item_row("[0]", "Skip",        "Do not save this result",                    C.DIM)
     blank_row()
     note_row("Output directory is configurable in [S] Settings.")
@@ -134,7 +140,7 @@ def show_help() -> None:
     section_row("TRACEROUTE — DETAILS")
     blank_row()
     note_row("Uses the system traceroute / tracert command")
-    note_row("Shows each hop's RTT and reverse-DNS hostname")
+    note_row("Shows each hop's RTT and hostname; silent hops as *")
     note_row("Max hops and timeout are configurable in Settings")
     blank_row()
 
@@ -142,8 +148,8 @@ def show_help() -> None:
     print(hline())
     section_row("TIPS & NOTES")
     blank_row()
-    note_row("GeoIP requires outbound HTTPS to ipapi.co (free tier)")
-    note_row("Whois uses raw TCP port 43 — no external library needed")
+    note_row("GeoIP asks ipapi.co, and ipwho.is when that one fails")
+    note_row("Whois asks the registry (TCP port 43), else RDAP over HTTPS")
     note_row("CTRL+C at any prompt returns safely to the main menu")
     note_row("All scans can be cancelled mid-flight with CTRL+C")
     blank_row()

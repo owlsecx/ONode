@@ -5,7 +5,7 @@
 # routes / ARP, TCP latency and IP classification. Interactive menu plus a
 # non-interactive CLI with JSON output. Standard library only.
 
-__version__ = "1.0"
+__version__ = "2.0.0"
 __author__  = "khaled.s.haddad"
 __website__ = "owlsec.org"
 __license__ = "GPL-3.0"

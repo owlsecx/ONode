@@ -73,7 +73,7 @@ def _prompt(label: str, default: str = "") -> str:
     try:
         val = input(color("  [»] ", C.YELLOW) +
                     color(f"{label}{hint}: ", C.WHITE)).strip()
-    except (KeyboardInterrupt, EOFError):
+    except EOFError:
         print()
         return default
     return val if val else default
@@ -94,7 +94,7 @@ def _prompt_bool(label: str, default: bool = False) -> bool:
     try:
         raw = input(color("  [»] ", C.YELLOW) +
                     color(f"{label} [{d}]: ", C.WHITE)).strip().lower()
-    except (KeyboardInterrupt, EOFError):
+    except EOFError:
         print()
         return default
     if not raw:

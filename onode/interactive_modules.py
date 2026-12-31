@@ -6,7 +6,7 @@ import time
 from .banner import banner
 from .colour_design_system import C, color
 from .config import _CFG
-from .core_functions import _clean_host, cidr_analyze, classify_ip, dns_resolve, geoip_lookup, get_local_network, http_headers, local_routes_arp, ping_host, port_scan, reverse_dns, ssl_info, tcp_latency, traceroute, whois_lookup
+from .core_functions import _clean_host, cidr_analyze, classify_ip, dns_resolve, geoip_lookup, get_local_network, http_headers, local_routes_arp, ping_host, parse_ports, port_scan, resolve_target, reverse_dns, ssl_info, tcp_latency, traceroute, whois_lookup
 from .output_save import prompt_save
 from .top_ports import TOP_PORTS
 from .ui_helpers import _prompt, _prompt_bool, _prompt_int, _run_spinner, clear, err, nfo, now_str, ok, print_header, row, section, warn
@@ -99,12 +99,10 @@ def module_port_scan() -> None:
     if mode == "1":
         ports = sorted(TOP_PORTS.keys())
     elif mode == "2":
-        raw = _prompt("Port range (e.g. 1-1024)", "1-1024")
         try:
-            lo, hi = map(int, raw.split("-"))
-            ports  = list(range(max(1, lo), min(65535, hi) + 1))
-        except Exception:
-            err("Invalid range. Use format: 1-1024"); return
+            ports = parse_ports(_prompt("Ports (e.g. 1-1024 or 22,80,8000-8100)", "1-1024"))
+        except ValueError as e:
+            err(str(e)); return
     elif mode == "3":
         p     = _prompt_int("Port number", 80, 1, 65535)
         ports = [p]
@@ -118,8 +116,10 @@ def module_port_scan() -> None:
         err("Invalid mode."); return
 
     # Resolve target
-    res = dns_resolve(host, _CFG.timeout)
-    ip  = res["ips"][0] if res.get("ips") else host
+    try:
+        ip = resolve_target(_clean_host(host))[1]
+    except OSError as e:
+        err(f"Cannot resolve {host}: {e}"); return
 
     nfo(f"Scanning {len(ports)} port(s) on {ip}")
     nfo(f"Timeout={_CFG.timeout}s  Threads={_CFG.scan_threads}")
@@ -156,10 +156,12 @@ def module_port_scan() -> None:
     pth = threading.Thread(target=_progress_spinner, daemon=True)
     pth.start()
     t0         = time.time()
-    open_ports = port_scan(ip, ports, _CFG.timeout, _CFG.scan_threads, _pcb)
+    try:
+        open_ports = port_scan(ip, ports, _CFG.timeout, _CFG.scan_threads, _pcb)
+    finally:
+        stop.set()
+        pth.join()
     elapsed    = time.time() - t0
-    stop.set()
-    pth.join()
 
     if not open_ports:
         warn(f"No open ports found  ({len(ports)} scanned in {elapsed:.1f}s)")
@@ -232,6 +234,12 @@ def module_ssl_info() -> None:
         val_color=C.GREEN if "1.3" in str(result.get("tls_version","")) else C.ORANGE)
     row("Cipher",        result.get("cipher","—"),      val_color=C.DIM)
     row("Cipher Bits",   result.get("cipher_bits","—"), val_color=C.DIM)
+    row("Key",           result.get("key","—"),         val_color=C.DIM)
+    row("Signature",     result.get("signature","—"),   val_color=C.DIM)
+    row("Trusted",       result.get("trusted") or "not checked",
+        val_color=C.GREEN if result.get("trusted") == "yes" else C.ORANGE)
+    row("Covers host",   "yes" if result.get("covers_host") else "no",
+        val_color=C.GREEN if result.get("covers_host") else C.RED)
     row("SAN Count",     result.get("san_count", 0))
 
     san = result.get("san", [])
@@ -323,7 +331,7 @@ def module_geoip() -> None:
     print_header("GeoIP Lookup")
     print()
 
-    ip = _prompt("IP address (leave blank = your public IP)", "")
+    ip = _prompt("IP address or hostname (leave blank = your public IP)", "")
     if not ip:
         ip = "me"
         nfo("Looking up your public IP…")
@@ -352,6 +360,7 @@ def module_geoip() -> None:
     row("Longitude",  result.get("longitude","—"),val_color=C.DIM)
     row("Org / ISP",  result.get("org","—"),      val_color=C.DIM)
     row("ASN",        result.get("asn","—"),       val_color=C.DIM)
+    row("Source",     result.get("source","—"),    val_color=C.DIM)
     row("Timezone",   result.get("timezone","—"),  val_color=C.DIM)
     row("UTC Offset", result.get("utc_offset","—"),val_color=C.DIM)
 
@@ -389,7 +398,7 @@ def module_whois() -> None:
         for n in ns[:8]:
             print("  " + color("│", C.YELLOW) + "    " + color(n, C.DIM))
 
-    if _prompt_bool("Show raw WHOIS text?"):
+    if result.get("raw") and _prompt_bool("Show raw WHOIS text?"):
         print()
         for line in result.get("raw", "").splitlines()[:80]:
             print("  " + color(line[:84], C.DIM))

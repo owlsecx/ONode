@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import ipaddress
@@ -14,8 +14,11 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
+from .certificate import certificate_covers, read_certificate
+from .identity import AGENT
 from .top_ports import TOP_PORTS
 
 # ═══════════════════════════════════════════════════════════════
@@ -86,8 +89,9 @@ def _dns_extra_records(hostname: str, timeout: float = 2.0) -> Dict[str, List[st
                     [dig, "+short", "+time=2", "+tries=1", hostname, rtype],
                     capture_output=True, text=True, timeout=timeout + 1,
                 )
-                lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-                out[rtype] = lines
+                # lines with ";" are messages such as "connection timed out"
+                out[rtype] = [ln.strip() for ln in proc.stdout.splitlines()
+                              if ln.strip() and not ln.startswith(";")]
             except Exception:
                 pass
         return out
@@ -164,8 +168,8 @@ def cidr_analyze(cidr: str) -> Dict[str, Any]:
         "num_hosts": max(net.num_addresses - (2 if net.version == 4 and net.prefixlen < 31 else 0), 0),
         "is_private": net.is_private,
         "version": net.version,
-        "first_host": str(list(net.hosts())[0]) if net.num_addresses > 2 else str(net.network_address),
-        "last_host": str(list(net.hosts())[-1]) if net.num_addresses > 2 else str(getattr(net, "broadcast_address", net.network_address)),
+        "first_host": str(net[1] if net.num_addresses > 2 else net[0]),
+        "last_host": str(net[-2] if net.num_addresses > 2 and net.version == 4 else net[-1]),
     })
     return result
 
@@ -201,6 +205,13 @@ def local_routes_arp() -> Dict[str, Any]:
     return out
 
 
+def resolve_target(host: str) -> Tuple[int, str]:
+    """(address family, address) of a host name or IP; raises OSError."""
+    info = socket.getaddrinfo(host.strip("[]"), None, 0, socket.SOCK_STREAM)
+    info.sort(key=lambda x: x[0] != socket.AF_INET)     # IPv4 first
+    return info[0][0], info[0][4][0]
+
+
 def tcp_latency(host: str, port: int = 80, samples: int = 5, timeout: float = 2.0) -> Dict[str, Any]:
     """TCP connect latency probe (offline-friendly against localhost)."""
     result: Dict[str, Any] = {
@@ -208,28 +219,30 @@ def tcp_latency(host: str, port: int = 80, samples: int = 5, timeout: float = 2.
         "min_ms": None, "max_ms": None, "success": 0, "error": None,
     }
     try:
-        ip = socket.gethostbyname(host)
-    except Exception as e:
+        family, ip = resolve_target(host)
+    except OSError as e:
         result["error"] = f"resolve: {e}"
         return result
     result["ip"] = ip
     times = []
     for _ in range(max(1, samples)):
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s = socket.socket(family, socket.SOCK_STREAM)
         s.settimeout(timeout)
         t0 = time.perf_counter()
         try:
             s.connect((ip, port))
             ms = (time.perf_counter() - t0) * 1000.0
             times.append(ms)
+            result["samples"].append({"ok": True, "ms": round(ms, 2)})
             result["success"] += 1
         except Exception as e:
             result["samples"].append({"ok": False, "error": str(e)})
         finally:
             try: s.close()
             except Exception: pass
-    if times:
-        result["samples"] = [{"ok": True, "ms": round(t, 2)} for t in times]
+    if not times:
+        result["error"] = f"no connection to {host}:{port} ({result['samples'][-1]['error']})"
+    else:
         result["avg_ms"] = round(sum(times) / len(times), 2)
         result["min_ms"] = round(min(times), 2)
         result["max_ms"] = round(max(times), 2)
@@ -294,25 +307,43 @@ def get_local_network() -> Dict:
 
 def scan_port(host: str, port: int, timeout: float) -> Tuple[int, bool, str]:
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        with socket.socket(family, socket.SOCK_STREAM) as s:
             s.settimeout(timeout)
             if s.connect_ex((host, port)) != 0:
                 return port, False, ""
         # Port open — attempt banner grab on a fresh socket
         banner_str = ""
         try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as b:
+            with socket.socket(family, socket.SOCK_STREAM) as b:
                 b.settimeout(1.2)
                 b.connect((host, port))
                 b.sendall(b"HEAD / HTTP/1.0\r\n\r\n")
                 raw = b.recv(256)
                 banner_str = raw.decode("utf-8", errors="replace") \
                                .strip().replace("\r", "").split("\n")[0][:70]
+                banner_str = "".join(c if c.isprintable() else "?" for c in banner_str)
         except Exception:
             pass
         return port, True, banner_str
     except Exception:
         return port, False, ""
+
+
+def parse_ports(text: str) -> List[int]:
+    """'22,80,8000-8100' → sorted port numbers; raises ValueError."""
+    ports = set()
+    for part in text.replace(" ", "").split(","):
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d{1,5})(?:-(\d{1,5}))?", part)
+        lo, hi = (int(m.group(1)), int(m.group(2) or m.group(1))) if m else (0, 0)
+        if not 1 <= lo <= hi <= 65535:
+            raise ValueError(f"not a port or range (1-65535): {part}")
+        ports.update(range(lo, hi + 1))
+    if not ports:
+        raise ValueError("no ports given")
+    return sorted(ports)
 
 
 def port_scan(
@@ -327,7 +358,8 @@ def port_scan(
     total   = len(ports)
     lock    = threading.Lock()
 
-    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+    pool = ThreadPoolExecutor(max_workers=max_workers)
+    try:
         futures = {pool.submit(scan_port, host, p, timeout): p for p in ports}
         for future in as_completed(futures):
             port, is_open, banner_str = future.result()
@@ -342,6 +374,9 @@ def port_scan(
                     "service": TOP_PORTS.get(port, "unknown"),
                     "banner":  banner_str,
                 })
+    finally:
+        # after Ctrl+C the waiting ports are dropped instead of scanned
+        pool.shutdown(wait=True, cancel_futures=True)
     return sorted(results, key=lambda x: x["port"])
 
 
@@ -349,46 +384,37 @@ def port_scan(
 
 def ssl_info(host: str, port: int = 443, timeout: float = 5.0) -> Dict:
     result: Dict = {"host": host, "port": port, "error": None}
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode    = ssl.CERT_NONE
+    name = host.strip("[]")
     try:
-        with socket.create_connection((host, port), timeout=timeout) as sock:
-            with ctx.wrap_socket(sock, server_hostname=host) as ssock:
-                cert   = ssock.getpeercert()
+        # The certificate is read without judging it, the trust is asked separately
+        ctx = ssl.create_default_context()
+        ctx.check_hostname = False
+        ctx.verify_mode    = ssl.CERT_NONE
+        with socket.create_connection((name, port), timeout=timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=name) as ssock:
+                cert   = read_certificate(ssock.getpeercert(binary_form=True))
                 cipher = ssock.cipher()
                 ver    = ssock.version()
-
-        subject  = dict(x[0] for x in cert.get("subject", []))
-        issuer   = dict(x[0] for x in cert.get("issuer", []))
-        san_list = [f"{t}:{v}" for t, v in cert.get("subjectAltName", [])]
-
-        not_after  = cert.get("notAfter", "")
-        not_before = cert.get("notBefore", "")
-        expires_dt = None
-        days_left  = None
-        if not_after:
-            try:
-                expires_dt = datetime.strptime(not_after, "%b %d %H:%M:%S %Y %Z")
-                days_left  = (expires_dt - datetime.utcnow()).days
-            except Exception:
-                pass
-
+        days = (cert["not_after"] - datetime.now(timezone.utc)).days
         result.update({
-            "subject_cn":  subject.get("commonName", ""),
-            "subject_org": subject.get("organizationName", ""),
-            "issuer_org":  issuer.get("organizationName", ""),
-            "issuer_cn":   issuer.get("commonName", ""),
-            "issuer_country": issuer.get("countryName", ""),
-            "not_before":  not_before,
-            "not_after":   not_after,
-            "days_left":   days_left,
-            "san":         san_list[:20],
-            "san_count":   len(san_list),
+            "subject_cn":  cert["subject"].get("CN", ""),
+            "subject_org": cert["subject"].get("O", ""),
+            "issuer_org":  cert["issuer"].get("O", ""),
+            "issuer_cn":   cert["issuer"].get("CN", ""),
+            "issuer_country": cert["issuer"].get("C", ""),
+            "not_before":  cert["not_before"].strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "not_after":   cert["not_after"].strftime("%Y-%m-%d %H:%M:%S UTC"),
+            "days_left":   days,
+            "san":         cert["san"][:20],
+            "san_count":   len(cert["san"]),
             "tls_version": ver,
             "cipher":      cipher[0] if cipher else "",
             "cipher_bits": cipher[2] if cipher and len(cipher) > 2 else "",
-            "serial":      str(cert.get("serialNumber", "")),
+            "serial":      cert["serial"],
+            "key":         cert["key"],
+            "signature":   cert["signature"],
+            "covers_host": certificate_covers(name, cert),
+            "trusted":     _chain_trust(name, port, timeout),
         })
     except ssl.SSLError as e:
         result["error"] = f"SSL error: {e}"
@@ -399,6 +425,20 @@ def ssl_info(host: str, port: int = 443, timeout: float = 5.0) -> Dict:
     except Exception as e:
         result["error"] = str(e)
     return result
+
+
+def _chain_trust(host: str, port: int, timeout: float) -> str:
+    """"yes", "no: reason" or "" when the second connection did not work."""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    try:
+        with socket.create_connection((host, port), timeout=timeout) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host):
+                return "yes"
+    except ssl.SSLCertVerificationError as e:
+        return f"no: {e.verify_message}"
+    except (OSError, ValueError):
+        return ""
 
 
 # ── PING ─────────────────────────────────────────────────────────────────
@@ -473,127 +513,196 @@ def reverse_dns(ip: str) -> Dict:
 # ── GEOIP ─────────────────────────────────────────────────────────────────
 
 def geoip_lookup(ip: str, timeout: float = 6.0) -> Dict:
-    import urllib.request
-    import urllib.error
-    url = f"https://ipapi.co/{ip}/json/"
-    req = urllib.request.Request(
-        url, headers={"User-Agent": "ONode/1.0 owlsec.org"}
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode())
-        if data.get("error"):
-            return {"ip": ip, "error": data.get("reason", "API error")}
-        return {
-            "ip":        data.get("ip", ip),
-            "city":      data.get("city", ""),
-            "region":    data.get("region", ""),
-            "country":   data.get("country_name", ""),
-            "country_code": data.get("country_code", ""),
-            "latitude":  data.get("latitude", ""),
-            "longitude": data.get("longitude", ""),
-            "org":       data.get("org", ""),
-            "asn":       data.get("asn", ""),
-            "timezone":  data.get("timezone", ""),
-            "utc_offset":data.get("utc_offset", ""),
-            "error":     None,
-        }
-    except urllib.error.HTTPError as e:
-        return {"ip": ip, "error": f"HTTP {e.code}: {e.reason}"}
-    except Exception as e:
-        return {"ip": ip, "error": str(e)}
+    """Location of an address; "me" is the own public address."""
+    own = ip == "me"
+    if not own:
+        try:
+            ipaddress.ip_address(ip)
+        except ValueError:
+            try:
+                ip = resolve_target(_clean_host(ip))[1]
+            except OSError as e:
+                return {"ip": ip, "error": f"resolve: {e}"}
+    if not own and not ipaddress.ip_address(ip).is_global:
+        return {"ip": ip, "error": "not a public address, it has no location"}
+    path, reasons = "" if own else ip, []
+    for name, url, read in (
+            ("ipapi.co", f"https://ipapi.co/{path + '/' if path else ''}json/", _geo_ipapi),
+            ("ipwho.is", f"https://ipwho.is/{path}", _geo_ipwhois)):
+        try:
+            request = urllib.request.Request(url, headers={"User-Agent": AGENT})
+            with urllib.request.urlopen(request, timeout=timeout) as resp:
+                found = read(json.loads(resp.read().decode()))
+            return {**found, "source": name, "error": None}
+        except urllib.error.HTTPError as e:
+            reasons.append(f"{name}: HTTP {e.code}")
+        except Exception as e:
+            reasons.append(f"{name}: {getattr(e, 'reason', e)}")
+    return {"ip": ip, "error": "; ".join(reasons)}
+
+
+def _geo_ipapi(data: Dict) -> Dict:
+    if data.get("error"):
+        raise ValueError(data.get("reason", "API error"))
+    return {
+        "ip":        data.get("ip", ""),
+        "city":      data.get("city", ""),
+        "region":    data.get("region", ""),
+        "country":   data.get("country_name", ""),
+        "country_code": data.get("country_code", ""),
+        "latitude":  data.get("latitude", ""),
+        "longitude": data.get("longitude", ""),
+        "org":       data.get("org", ""),
+        "asn":       data.get("asn", ""),
+        "timezone":  data.get("timezone", ""),
+        "utc_offset": data.get("utc_offset", ""),
+    }
+
+
+def _geo_ipwhois(data: Dict) -> Dict:
+    if not data.get("success"):
+        raise ValueError(data.get("message", "API error"))
+    net, zone = data.get("connection") or {}, data.get("timezone") or {}
+    return {
+        "ip":        data.get("ip", ""),
+        "city":      data.get("city", ""),
+        "region":    data.get("region", ""),
+        "country":   data.get("country", ""),
+        "country_code": data.get("country_code", ""),
+        "latitude":  data.get("latitude", ""),
+        "longitude": data.get("longitude", ""),
+        "org":       net.get("org", ""),
+        "asn":       f"AS{net['asn']}" if net.get("asn") else "",
+        "timezone":  zone.get("id", ""),
+        "utc_offset": zone.get("utc", ""),
+    }
 
 
 # ── WHOIS ─────────────────────────────────────────────────────────────────
 
-_WHOIS_SERVERS: Dict[str, str] = {
-    "com":   "whois.verisign-grs.com",
-    "net":   "whois.verisign-grs.com",
-    "org":   "whois.pir.org",
-    "io":    "whois.nic.io",
-    "co":    "whois.nic.co",
-    "uk":    "whois.nic.uk",
-    "de":    "whois.denic.de",
-    "ru":    "whois.tcinet.ru",
-    "fr":    "whois.afnic.fr",
-    "nl":    "whois.domain-registry.nl",
-    "au":    "whois.auda.org.au",
-    "ca":    "whois.cira.ca",
-    "jp":    "whois.jprs.jp",
-    "cn":    "whois.cnnic.cn",
-    "in":    "whois.inregistry.net",
-    "br":    "whois.registro.br",
-    "eu":    "whois.eu",
-    "info":  "whois.afilias.net",
-    "biz":   "whois.biz",
-    "app":   "whois.nic.google",
-    "dev":   "whois.nic.google",
-}
+WHOIS_NOT_FOUND = re.compile(
+    r"no match|not found|no data found|no entries found|no object found|domain not registered|"
+    r"status:\s*(free|available)|is available for|does not exist|nothing found|tld is not supported", re.I)
+
+
+def _whois_ask(server: str, query: str, timeout: float) -> str:
+    with socket.create_connection((server, 43), timeout=timeout) as s:
+        s.sendall((query + "\r\n").encode("idna" if query.isascii() is False else "ascii"))
+        chunks: List[bytes] = []
+        while True:
+            chunk = s.recv(8192)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    raw = b"".join(chunks)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        text = raw.decode("latin-1")
+    # control characters from a server must not reach the terminal
+    return "".join(c if c.isprintable() or c in "\n\t" else " " for c in text.replace("\r", ""))
+
+
+def _whois_server(tld: str, timeout: float) -> str:
+    """The server IANA names for a top-level domain, "" when there is none."""
+    for line in _whois_ask("whois.iana.org", tld, timeout).splitlines():
+        if line.lower().startswith("whois:"):
+            return line.split(":", 1)[1].strip()
+    return ""
+
+
+def _rdap_ask(domain: str, timeout: float, agent: str) -> dict:
+    """RDAP replaces WHOIS at many registries; rdap.org knows where to ask."""
+    request = urllib.request.Request(f"https://rdap.org/domain/{domain}",
+                                     headers={"User-Agent": agent, "Accept": "application/rdap+json"})
+    with urllib.request.urlopen(request, timeout=timeout) as reply:
+        data = json.loads(reply.read().decode("utf-8", errors="replace"))
+    dates = {e.get("eventAction"): e.get("eventDate", "") for e in data.get("events") or []}
+    out = {"registrar": "", "created": dates.get("registration", ""), "updated": dates.get("last changed", ""),
+           "expires": dates.get("expiration", ""), "status": ", ".join(data.get("status") or []),
+           "nameservers": [n.get("ldhName", "").lower() for n in data.get("nameservers") or [] if n.get("ldhName")]}
+    for entity in data.get("entities") or []:
+        if "registrar" in (entity.get("roles") or []):
+            for item in (entity.get("vcardArray") or ["", []])[1]:
+                if item[0] == "fn":
+                    out["registrar"] = str(item[3])
+    return {k: v for k, v in out.items() if v}
 
 
 def whois_lookup(domain: str, timeout: float = 10.0) -> Dict:
+    """Registration data: WHOIS server of the registry, else RDAP."""
     domain = _clean_host(domain).lower()
     result: Dict = {"domain": domain, "raw": "", "error": None}
-
-    tld    = domain.rsplit(".", 1)[-1] if "." in domain else ""
-    server = _WHOIS_SERVERS.get(tld, "whois.iana.org")
-    result["server"] = server
-
+    if "." not in domain:
+        result["error"] = "not a domain name"
+        return result
+    reasons = []
     try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.settimeout(timeout)
-            s.connect((server, 43))
-            s.sendall((domain + "\r\n").encode())
-            chunks: List[bytes] = []
-            while True:
-                chunk = s.recv(8192)
-                if not chunk:
-                    break
-                chunks.append(chunk)
-        raw = b"".join(chunks).decode("utf-8", errors="replace")
-        result["raw"] = raw
-
-        # Parse key fields
-        _field_map = {
-            "registrar":  ["registrar:"],
-            "created":    ["creation date:", "created:", "registered:"],
-            "updated":    ["updated date:", "last updated:", "last-changed:"],
-            "expires":    ["registry expiry date:", "expir", "expiration date:"],
-            "status":     ["domain status:"],
-        }
-        for field, patterns in _field_map.items():
-            for line in raw.splitlines():
-                low = line.lower().strip()
-                for pat in patterns:
-                    if low.startswith(pat):
-                        val = line.split(":", 1)[1].strip()[:60]
-                        if field not in result and val:
-                            result[field] = val
-                        break
-
-        # Nameservers
-        ns_set: List[str] = []
-        for line in raw.splitlines():
-            low = line.lower().strip()
-            if low.startswith("name server:") or low.startswith("nserver:"):
-                ns = line.split(":", 1)[1].strip().lower()
-                if ns and ns not in ns_set:
-                    ns_set.append(ns)
-        if ns_set:
-            result["nameservers"] = ns_set
-
-    except socket.timeout:
-        result["error"] = f"WHOIS server timed out ({server})"
-    except Exception as e:
-        result["error"] = str(e)
+        server = _whois_server(domain.rsplit(".", 1)[-1], timeout)
+        if server:
+            query = {"whois.denic.de": "-T dn " + domain, "whois.jprs.jp": domain + "/e"}.get(server, domain)
+            raw = _whois_ask(server, query, timeout)
+            result.update(server=server, raw=raw)
+            _parse_whois(raw, result)
+            if any(result.get(f) for f in ("registrar", "created", "expires", "status", "nameservers")):
+                return result
+            reasons.append(f"{server}: no such domain" if WHOIS_NOT_FOUND.search(raw) else f"{server}: no usable answer")
+    except OSError as e:
+        reasons.append(f"WHOIS: {e}")
+    try:
+        result.update(_rdap_ask(domain, timeout, AGENT), server="rdap.org")
+        return result
+    except urllib.error.HTTPError as e:
+        reasons.append("RDAP: no such domain" if e.code == 404 else f"RDAP: HTTP {e.code}")
+    except (OSError, ValueError) as e:
+        reasons.append(f"RDAP: {getattr(e, 'reason', e)}")
+    result["error"] = "; ".join(reasons)
     return result
+
+
+def _parse_whois(raw: str, result: Dict) -> None:
+    fields = {
+        "registrar": ("registrar:", "registrar name:"),
+        "created":   ("creation date:", "created:", "created on:", "registered on:", "registered:",
+                      "registration time:", "[created on]", "domain registered:"),
+        "updated":   ("updated date:", "last updated:", "last-changed:", "last-update:", "changed:",
+                      "last modified:", "[last updated]", "last updated on:"),
+        "expires":   ("registry expiry date:", "expir", "paid-till:", "[expires on]", "renewal date:"),
+        "status":    ("domain status:", "status:", "state:", "[status]"),
+    }
+    lines = raw.splitlines()
+    nameservers: List[str] = []
+    for n, line in enumerate(lines):
+        low = line.lower().strip()
+        if low.startswith(("%", "#", ">>>")):
+            continue
+        for field, starts in fields.items():
+            if field not in result and low.startswith(starts):
+                value = re.split(r"[:\]]", line.strip(), maxsplit=1)[-1].strip()
+                if not value and n + 1 < len(lines) and lines[n + 1].startswith((" ", "\t")):
+                    value = lines[n + 1].strip()        # value on the next line (.uk, .nl)
+                if value:
+                    result[field] = value[:80]
+        if low.startswith(("name server:", "nserver:", "[name server]")):
+            value = re.split(r"[:\]]", line.strip(), maxsplit=1)[-1].split()
+            if value and value[0].lower().rstrip(".") not in nameservers:
+                nameservers.append(value[0].lower().rstrip("."))
+    if nameservers:
+        result["nameservers"] = nameservers
 
 
 # ── HTTP HEADERS ──────────────────────────────────────────────────────────
 
+def _all_headers(headers) -> Dict[str, str]:
+    """Header name → value; repeated headers (Set-Cookie) are joined."""
+    out: Dict[str, str] = {}
+    for name in dict.fromkeys(headers.keys()):
+        text = " | ".join(headers.get_all(name) or [])
+        out[name] = "".join(c if c.isprintable() else "?" for c in text)
+    return out
+
+
 def http_headers(url: str, timeout: float = 8.0) -> Dict:
-    import urllib.request
-    import urllib.error
     result: Dict = {"url": url, "error": None, "headers": {}, "redirects": []}
 
     # Ensure scheme
@@ -611,19 +720,22 @@ def http_headers(url: str, timeout: float = 8.0) -> Dict:
         for _ in range(10):  # max redirect follows
             req = urllib.request.Request(
                 current_url,
-                headers={"User-Agent": "ONode/1.0 owlsec.org"}
+                headers={"User-Agent": AGENT}
             )
             try:
                 with opener.open(req, timeout=timeout) as resp:
                     result["status_code"] = resp.status
                     result["status_msg"]  = resp.reason
                     result["final_url"]   = resp.url
-                    result["headers"]     = dict(resp.headers)
+                    result["headers"]     = _all_headers(resp.headers)
                     break
             except urllib.error.HTTPError as e:
                 if e.code in (301, 302, 303, 307, 308):
-                    loc = e.headers.get("Location", "")
-                    if loc:
+                    loc = urllib.parse.urljoin(current_url, e.headers.get("Location", ""))
+                    if not loc.startswith(("http://", "https://")):
+                        result["error"] = f"redirect to {loc[:80]} not followed"
+                        return result
+                    if e.headers.get("Location"):
                         result["redirects"].append(
                             {"from": current_url, "to": loc, "code": e.code}
                         )
@@ -631,8 +743,11 @@ def http_headers(url: str, timeout: float = 8.0) -> Dict:
                         continue
                 result["status_code"] = e.code
                 result["status_msg"]  = e.reason
-                result["headers"]     = dict(e.headers)
+                result["headers"]     = _all_headers(e.headers)
+                result["final_url"]   = current_url
                 break
+        else:
+            result["error"] = "more than 10 redirects"
     except urllib.error.URLError as e:
         result["error"] = f"URL error: {e.reason}"
     except Exception as e:
@@ -641,6 +756,32 @@ def http_headers(url: str, timeout: float = 8.0) -> Dict:
 
 
 # ── TRACEROUTE ────────────────────────────────────────────────────────────
+
+def parse_hops(text: str) -> List[Dict]:
+    """Hops of traceroute, tracepath and tracert; silent hops stay as "*"."""
+    hops: Dict[int, Dict] = {}
+    for line in text.splitlines():
+        m = re.match(r"^\s*(\d{1,3})\??:?\s+(.*)$", line)
+        if not m or "LOCALHOST" in line:
+            continue
+        number, rest = int(m.group(1)), m.group(2)
+        ip = next((w for w in re.split(r"[\s()]+", rest) if _is_ip(w)), "")
+        rtt = re.search(r"<?\s*(\d+(?:\.\d+)?)\s*ms", rest)
+        if not ip and "*" not in rest and "no reply" not in rest:
+            continue
+        if number not in hops or (ip and hops[number]["ip"] == "*"):
+            hops[number] = {"hop": number, "ip": ip or "*",
+                            "rtt": rtt.group(1) + " ms" if ip and rtt else "*", "ptr": "* * *"}
+    return [hops[n] for n in sorted(hops)]
+
+
+def _is_ip(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        return False
+
 
 def traceroute(host: str, max_hops: int = 30) -> Dict:
     result: Dict = {"host": host, "hops": [], "error": None}
@@ -667,25 +808,16 @@ def traceroute(host: str, max_hops: int = 30) -> Dict:
         out  = proc.stdout + proc.stderr
         result["raw"] = out
 
-        hop_re = re.compile(
-            r'^\s*(\d+)\s+([\d.*]+)\s+(?:ms\s+)?([\d.*]+)\s+ms', re.MULTILINE
-        )
-        for m in hop_re.finditer(out):
-            hop_num = int(m.group(1))
-            ip_or   = m.group(2)
-            rtt     = m.group(3)
-            host_r  = "* * *"
-            if ip_or not in ("*", ""):
+        result["hops"] = parse_hops(out)
+        for hop in result["hops"]:
+            if hop["ip"] != "*":
                 try:
-                    host_r = socket.gethostbyaddr(ip_or)[0]
-                except Exception:
-                    host_r = ip_or
-            result["hops"].append({
-                "hop": hop_num,
-                "ip":  ip_or if ip_or != "*" else "*",
-                "rtt": rtt + " ms" if rtt != "*" else "*",
-                "ptr": host_r,
-            })
+                    hop["ptr"] = socket.gethostbyaddr(hop["ip"])[0]
+                except OSError:
+                    hop["ptr"] = hop["ip"]
+        if not result["hops"]:
+            lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+            result["error"] = lines[-1][:120] if lines else "no answer from the traceroute command"
     except FileNotFoundError:
         result["error"] = "traceroute / tracepath not found. Install traceroute."
     except subprocess.TimeoutExpired:
